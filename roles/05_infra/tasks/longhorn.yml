@@ -30,6 +30,27 @@
   retries: 3
   delay: 30
 
+# Chart has no value for longhorn-manager resources; helm upgrades reset this, so it runs every time.
+- name: Cap longhorn-manager memory (runaway growth OOM'd nodes)
+  kubernetes.core.k8s:
+    state: patched
+    api_version: apps/v1
+    kind: DaemonSet
+    name: longhorn-manager
+    namespace: longhorn-system
+    definition:
+      spec:
+        template:
+          spec:
+            containers:
+              - name: longhorn-manager
+                resources:
+                  requests:
+                    cpu: 50m
+                    memory: 256Mi
+                  limits:
+                    memory: 1536Mi
+
 - name: Wait for Longhorn to be ready
   kubernetes.core.k8s_info:
     kind: Pod
@@ -42,7 +63,6 @@
     (longhorn_pods.resources | map(attribute='status.phase') | list | unique == ['Running'])
   retries: 20
   delay: 30
-  when: longhorn_deploy is changed
 
 - name: Ensure Longhorn is the default StorageClass
   kubernetes.core.k8s:

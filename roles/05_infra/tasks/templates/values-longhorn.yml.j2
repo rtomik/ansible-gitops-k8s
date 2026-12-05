@@ -6,6 +6,7 @@ persistence:
   
 defaultSettings:
   defaultDataPath: "/var/lib/longhorn"
+  nodeDownPodDeletionPolicy: delete-both-statefulset-and-deployment-pod
   v2DataEngineNfsMountOptions: "vers=4.1,noresvport,timeo=600,retrans=5,soft"
   
 instanceManager:

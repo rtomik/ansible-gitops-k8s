@@ -10,7 +10,7 @@
 
     - name: Apply Dragonfly Operator manifest
       ansible.builtin.shell: |
-        kubectl apply -f /tmp/dragonfly-operator.yaml
+        kubectl apply --server-side --force-conflicts -f /tmp/dragonfly-operator.yaml
       register: dragonfly_operator_result
       changed_when: "'created' in dragonfly_operator_result.stdout or 'configured' in dragonfly_operator_result.stdout"
 
@@ -68,6 +68,7 @@
             },
             "spec": {
               "replicas": {{ dragonfly.replicas | default(3) | int }},
+              "image": "docker.dragonflydb.io/dragonflydb/dragonfly:{{ dragonfly.version | default('v1.35.0') }}",
               "resources": {
                 "requests": {
                   "cpu": "{{ dragonfly.resources.requests.cpu | default('100m') }}",

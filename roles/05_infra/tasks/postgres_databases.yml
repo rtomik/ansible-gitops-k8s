@@ -124,6 +124,11 @@
               "description": "Main PostgreSQL Cluster - deployed directly",
               "instances": {{ postgresql.instances | int }},
               "imageName": "{{ postgresql.image_name | default('') }}",
+              "affinity": {
+                "enablePodAntiAffinity": true,
+                "podAntiAffinityType": "required",
+                "topologyKey": "kubernetes.io/hostname"
+              },
               "postgresql": {
                 "parameters": {
                   "max_connections": "{{ postgresql.config.max_connections }}",
