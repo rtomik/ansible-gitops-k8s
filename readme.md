@@ -88,6 +88,8 @@ This architecture eliminates the need for each application to run its own databa
 
 ### Object Storage & PostgreSQL Backup
 
+To restore from a backup, follow [docs/POSTGRES_RESTORE.md](docs/POSTGRES_RESTORE.md).
+
 **Garage (Self-hosted S3):**
 - S3-compatible object store running as a single-node StatefulSet on the first master
 - Used for continuous PostgreSQL WAL archiving and daily base backups via CloudNativePG's barman integration

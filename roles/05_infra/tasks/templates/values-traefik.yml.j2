@@ -10,7 +10,7 @@ service:
   enabled: true
   type: LoadBalancer
   spec:
-    loadBalancerIP: "{{ kube_vip_address }}"
+    loadBalancerIP: "{{ traefik_vip | default(kube_vip_address) }}"
 
 ingressRoute:
   dashboard:

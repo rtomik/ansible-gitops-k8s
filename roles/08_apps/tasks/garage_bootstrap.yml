@@ -1,6 +1,8 @@
 ---
 - name: Configure PostgreSQL S3 Backups
   when: postgresql.backup.enabled | default(false) | bool
+  vars:
+    _backup_clusters: "{{ [postgresql.cluster_name] + (postgresql.backup.extra_clusters | default([])) }}"
   block:
 
     # =========================================================
@@ -170,6 +172,7 @@
             ACCESS_KEY_ID: "{{ _backup_access_key }}"
             ACCESS_SECRET_KEY: "{{ _backup_secret_key }}"
             AWS_REGION: "{{ _backup_region }}"
+      no_log: true
 
     - name: Build CNPG barmanObjectStore patch
       ansible.builtin.set_fact:
@@ -177,20 +180,22 @@
 
     - name: Patch CNPG cluster with barmanObjectStore config
       ansible.builtin.shell: >-
-        kubectl patch cluster {{ postgresql.cluster_name }}
+        kubectl patch cluster {{ item }}
         -n {{ postgresql.namespace }}
         --type merge
-        -p '{"spec":{"backup":{"barmanObjectStore":{"destinationPath":"s3://{{ _backup_bucket }}/{{ postgresql.backup.storage.path | default('postgresql') }}"{{ _cnpg_endpoint_fragment }},"s3Credentials":{"accessKeyId":{"name":"cnpg-backup-credentials","key":"ACCESS_KEY_ID"},"secretAccessKey":{"name":"cnpg-backup-credentials","key":"ACCESS_SECRET_KEY"},"region":{"name":"cnpg-backup-credentials","key":"AWS_REGION"}},"wal":{"compression":"{{ postgresql.backup.storage.wal.compression | default('gzip') }}","maxParallel":{{ postgresql.backup.storage.wal.max_parallel | default(4) | int }}},"data":{"compression":"{{ postgresql.backup.storage.compression | default('gzip') }}"}}}}}'
+        -p '{"spec":{"backup":{"retentionPolicy":"{{ postgresql.backup.retention_policy | default('30d') }}","barmanObjectStore":{"destinationPath":"s3://{{ _backup_bucket }}/{{ postgresql.backup.storage.path | default('postgresql') }}"{{ _cnpg_endpoint_fragment }},"s3Credentials":{"accessKeyId":{"name":"cnpg-backup-credentials","key":"ACCESS_KEY_ID"},"secretAccessKey":{"name":"cnpg-backup-credentials","key":"ACCESS_SECRET_KEY"},"region":{"name":"cnpg-backup-credentials","key":"AWS_REGION"}},"wal":{"compression":"{{ postgresql.backup.storage.wal.compression | default('gzip') }}","maxParallel":{{ postgresql.backup.storage.wal.max_parallel | default(4) | int }}},"data":{"compression":"{{ postgresql.backup.storage.compression | default('gzip') }}"}}}}}'
       register: cnpg_patch
       changed_when: "'patched' in cnpg_patch.stdout"
+      loop: "{{ _backup_clusters }}"
 
     - name: Reload CNPG cluster instances to pick up new credentials
       ansible.builtin.shell: >-
-        kubectl annotate cluster {{ postgresql.cluster_name }}
+        kubectl annotate cluster {{ item }}
         -n {{ postgresql.namespace }}
         postgresql.cnpg.io/reloadAt="{{ ansible_date_time.iso8601 }}"
         --overwrite
       changed_when: true
+      loop: "{{ _backup_clusters }}"
 
     - name: Create CNPG ScheduledBackup
       kubernetes.core.k8s:
@@ -199,16 +204,19 @@
           apiVersion: postgresql.cnpg.io/v1
           kind: ScheduledBackup
           metadata:
-            name: "{{ postgresql.cluster_name }}-daily"
+            name: "{{ item }}-daily"
             namespace: "{{ postgresql.namespace }}"
             labels:
               app.kubernetes.io/managed-by: ansible
           spec:
-            schedule: "{{ postgresql.backup.schedule | default('0 2 * * *') }}"
+            # CNPG cron has 6 fields (seconds first): a 5-field "0 2 * * *" runs hourly
+            schedule: "{{ postgresql.backup.schedule | default('0 0 2 * * *') }}"
+            suspend: false
             backupOwnerReference: self
             cluster:
-              name: "{{ postgresql.cluster_name }}"
+              name: "{{ item }}"
             method: barmanObjectStore
+      loop: "{{ _backup_clusters }}"
 
     - name: Display backup configuration summary
       ansible.builtin.debug:
@@ -218,7 +226,7 @@
           - "Endpoint: {{ _backup_endpoint if _backup_endpoint != '' else 'AWS S3 (default)' }}"
           - "Bucket: {{ _backup_bucket }}"
           - "Path: {{ postgresql.backup.storage.path | default('postgresql') }}"
-          - "Schedule: {{ postgresql.backup.schedule | default('0 2 * * *') }}"
+          - "Schedule: {{ postgresql.backup.schedule | default('0 0 2 * * *') }}"
           - "Credentials secret: cnpg-backup-credentials (namespace: {{ postgresql.namespace }})"
 
   rescue:
@@ -230,3 +238,7 @@
           - "For garage: check that the garage pod is running — kubectl get pods -n {{ garage.namespace }}"
           - "For s3: verify vault_pg_backup_access_key and vault_pg_backup_secret_key are set"
           - "Retry: ansible-playbook playbooks/main.yaml --tags apps:garage"
+
+    - name: Fail the run so missing backups are not silent
+      ansible.builtin.fail:
+        msg: "PostgreSQL backup is NOT configured: {{ ansible_failed_result.msg | default('see error above') }}"

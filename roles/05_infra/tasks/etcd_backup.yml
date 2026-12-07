@@ -18,13 +18,14 @@
         name: etcd-backup-storage-credentials
         namespace: etcd-backup
       type: Opaque
+      # Script treats a non-empty credential as "backend enabled", so blank the disabled ones
       data:
-        aws-access-key: "{{ (etcd_backup.storage.aws_s3.access_key | default('')) | b64encode }}"
-        aws-secret-key: "{{ (etcd_backup.storage.aws_s3.secret_key | default('')) | b64encode }}"
-        b2-access-key: "{{ (etcd_backup.storage.backblaze_b2.access_key | default('')) | b64encode }}"
-        b2-secret-key: "{{ (etcd_backup.storage.backblaze_b2.secret_key | default('')) | b64encode }}"
-        sftp-password: "{{ (etcd_backup.storage.sftp.password | default('')) | b64encode }}"
-        sftp-private-key: "{{ (etcd_backup.storage.sftp.private_key | default('')) | b64encode }}"
+        aws-access-key: "{{ ((etcd_backup.storage.aws_s3.access_key | default('')) if etcd_backup.storage.aws_s3.enabled else '') | b64encode }}"
+        aws-secret-key: "{{ ((etcd_backup.storage.aws_s3.secret_key | default('')) if etcd_backup.storage.aws_s3.enabled else '') | b64encode }}"
+        b2-access-key: "{{ ((etcd_backup.storage.backblaze_b2.access_key | default('')) if etcd_backup.storage.backblaze_b2.enabled else '') | b64encode }}"
+        b2-secret-key: "{{ ((etcd_backup.storage.backblaze_b2.secret_key | default('')) if etcd_backup.storage.backblaze_b2.enabled else '') | b64encode }}"
+        sftp-password: "{{ ((etcd_backup.storage.sftp.password | default('')) if etcd_backup.storage.sftp.enabled else '') | b64encode }}"
+        sftp-private-key: "{{ ((etcd_backup.storage.sftp.private_key | default('')) if etcd_backup.storage.sftp.enabled else '') | b64encode }}"
   when: etcd_backup.storage.aws_s3.enabled or etcd_backup.storage.backblaze_b2.enabled or etcd_backup.storage.sftp.enabled
   tags:
     - infra
@@ -184,6 +185,8 @@
           echo "Compression completed: ${BACKUP_PATH}"
 
           # Upload to external storage backends
+          # Uploads to B2 get dropped mid-transfer; default is 3 attempts per part
+          export AWS_MAX_ATTEMPTS=10
           if [[ -n "${AWS_ACCESS_KEY:-}" ]]; then
             echo "Uploading to AWS S3..."
             AWS_ACCESS_KEY_ID="${AWS_ACCESS_KEY}" \
@@ -241,59 +244,42 @@
             echo "Upload to SFTP completed"
           fi
 
-          # Automated cleanup - keep only last 20 backups
-          echo "Starting automated backup cleanup (keeping last 20)..."
-          
-          # Local NAS cleanup - keep last 20 backups
-          if [[ -d "${BACKUP_DIR}" ]]; then
-            echo "Cleaning up local NAS backups..."
-            cd "${BACKUP_DIR}"
-            ls -t etcd-backup-*.gz 2>/dev/null | tail -n +21 | xargs -r rm -f
-            REMAINING_LOCAL=$(ls -1 etcd-backup-*.gz 2>/dev/null | wc -l)
-            echo "Local cleanup completed. Remaining backups: ${REMAINING_LOCAL}"
-          fi
+          # Delete backups older than the retention window. Only reached after this
+          # run's uploads succeeded, so failing backups never age out the last good one.
+          KEEP_DAYS="{{ etcd_backup.retention.keep_days | default(30) | int }}"
+          CUTOFF=$(date -d "@$(( $(date +%s) - KEEP_DAYS * 86400 ))" +%Y%m%d)
+          echo "Deleting backups older than ${KEEP_DAYS} days (before ${CUTOFF})..."
 
-          # AWS S3 cleanup - keep last 20 backups
+          # Usage: prune_s3 <bucket> [extra aws args]
+          prune_s3() {
+            bucket="$1"; shift
+            aws s3api list-objects-v2 --bucket "${bucket}" --prefix "etcd-backup-" \
+              --query "Contents[].Key" --output text "$@" | tr '\t' '\n' | \
+            while read -r key; do
+              case "${key}" in
+                etcd-backup-????????_??????.db.gz) ;;
+                *) continue ;;
+              esac
+              stamp="${key#etcd-backup-}"
+              stamp="${stamp%%_*}"
+              if [ "${stamp}" -lt "${CUTOFF}" ]; then
+                echo "Deleting old backup: ${key}"
+                aws s3 rm "s3://${bucket}/${key}" "$@" || echo "WARNING: could not delete ${key}"
+              fi
+            done
+          }
+
           if [[ -n "${AWS_ACCESS_KEY:-}" ]]; then
-            echo "Cleaning up AWS S3 backups..."
-            AWS_ACCESS_KEY_ID="${AWS_ACCESS_KEY}" \
-            AWS_SECRET_ACCESS_KEY="${AWS_SECRET_KEY}" \
-            aws s3api list-objects-v2 \
-              --bucket "{{ etcd_backup.storage.aws_s3.bucket | default('') }}" \
-              --prefix "etcd-backup-" \
-              --query "sort_by(Contents, &LastModified)[:-20].Key" \
-              --output text | \
-            while read -r key; do
-              if [[ -n "${key}" && "${key}" != "None" ]]; then
-                echo "Deleting old S3 backup: ${key}"
-                AWS_ACCESS_KEY_ID="${AWS_ACCESS_KEY}" \
-                AWS_SECRET_ACCESS_KEY="${AWS_SECRET_KEY}" \
-                aws s3 rm "s3://{{ etcd_backup.storage.aws_s3.bucket | default('') }}/${key}" \
-                  --region="{{ etcd_backup.storage.aws_s3.region | default('us-west-2') }}" || true
-              fi
-            done
+            export AWS_ACCESS_KEY_ID="${AWS_ACCESS_KEY}" AWS_SECRET_ACCESS_KEY="${AWS_SECRET_KEY}"
+            prune_s3 "{{ etcd_backup.storage.aws_s3.bucket | default('') }}" \
+              --region="{{ etcd_backup.storage.aws_s3.region | default('us-west-2') }}"
           fi
 
-          # Backblaze B2 cleanup - keep last 20 backups
           if [[ -n "${B2_ACCESS_KEY:-}" ]]; then
-            echo "Cleaning up Backblaze B2 backups..."
-            AWS_ACCESS_KEY_ID="${B2_ACCESS_KEY}" \
-            AWS_SECRET_ACCESS_KEY="${B2_SECRET_KEY}" \
-            aws s3api list-objects-v2 \
-              --bucket "{{ etcd_backup.storage.backblaze_b2.bucket | default('') }}" \
+            export AWS_ACCESS_KEY_ID="${B2_ACCESS_KEY}" AWS_SECRET_ACCESS_KEY="${B2_SECRET_KEY}"
+            prune_s3 "{{ etcd_backup.storage.backblaze_b2.bucket | default('') }}" \
               --endpoint-url="{{ etcd_backup.storage.backblaze_b2.endpoint | default('') }}" \
-              --prefix "etcd-backup-" \
-              --query "sort_by(Contents, &LastModified)[:-20].Key" \
-              --output text | \
-            while read -r key; do
-              if [[ -n "${key}" && "${key}" != "None" ]]; then
-                echo "Deleting old B2 backup: ${key}"
-                AWS_ACCESS_KEY_ID="${B2_ACCESS_KEY}" \
-                AWS_SECRET_ACCESS_KEY="${B2_SECRET_KEY}" \
-                aws s3 rm "s3://{{ etcd_backup.storage.backblaze_b2.bucket | default('') }}/${key}" \
-                  --endpoint-url="{{ etcd_backup.storage.backblaze_b2.endpoint | default('') }}" || true
-              fi
-            done
+              --region="{{ etcd_backup.storage.backblaze_b2.region | default('us-west-000') }}"
           fi
 
           echo "Automated cleanup completed at $(date)"

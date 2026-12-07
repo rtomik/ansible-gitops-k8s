@@ -9,9 +9,14 @@ lang: en_US.UTF-8 # Change this to your language eg. en_US.UTF-8 used for lubelo
 # Free ip in your subnet
 kube_vip_address: "192.168.0.200"
 
+# IP for Traefik (all web traffic). Must differ from kube_vip_address: kube-vip elects a
+# leader for each separately, so a shared IP can end up active on two nodes at once.
+# Keep all of these IPs outside your router's DHCP range.
+traefik_vip: "192.168.0.202"
+
 # --- Domain Configuration --- #
 # Create A record:
-# *.<domain>, Answer <kube_vip_address> ex. 192.168.1.200
+# *.<domain>, Answer <traefik_vip> ex. 192.168.0.202
 domain: mydomain.com
 email: my@email.com
 
@@ -290,8 +295,10 @@ postgresql:
   #                   (same tag — the task detects type and skips Garage-specific steps)
   backup:
     enabled: false
-    schedule: "0 2 * * *"  # Daily at 2 AM
-    retention_policy: "30d"  # Keep backups for 30 days
+    schedule: "0 0 2 * * *"  # Daily at 2 AM UTC. 6 fields, seconds first!
+    retention_policy: "14d"  # Keep backups for 14 days
+    # Other CNPG clusters in the same namespace to back up as well
+    extra_clusters: []
 
     storage:
       # Options: garage | s3
@@ -303,7 +310,6 @@ postgresql:
       wal:
         compression: "gzip"
         max_parallel: 4
-        retention: "7d"
 
       # --- Cloud S3 config (only used when type: s3) ---
       # Credentials must be added to vault.yml:
@@ -557,8 +563,8 @@ etcd_backup:
 
   # Backup retention policy
   retention:
-    # Keep this many of the most recent backups (recommended: 20)
-    keep_backups: 20
+    # Delete backups older than this many days (S3/B2 only)
+    keep_days: 30
 
   # etcd connection configuration
   etcd:
