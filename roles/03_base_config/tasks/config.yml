@@ -203,3 +203,14 @@
     line: "{{ hostvars[item]['ansible_host'] }} {{ item }}"
     state: present
   loop: "{{ groups['rke2_cluster'] }}"
+
+# Ubuntu default of 128 inotify instances crashloops .NET apps (lubelogger) and others
+- name: Raise inotify limits
+  ansible.posix.sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/90-inotify.conf
+    reload: true
+  loop:
+    - { name: fs.inotify.max_user_instances, value: "1024" }
+    - { name: fs.inotify.max_user_watches, value: "1048576" }
